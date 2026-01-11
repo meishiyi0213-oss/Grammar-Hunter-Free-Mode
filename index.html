@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <title>Grammar Hunter: Free Mode</title>
+    <style>
+        body { font-family: 'Arial', sans-serif; background-color: #f0f4f8; display: flex; flex-direction: column; align-items: center; padding: 20px; }
+        .game-container { width: 100%; max-width: 400px; background: white; border-radius: 20px; box-shadow: 0 10px 25px rgba(0,0,0,0.1); overflow: hidden; }
+        .camera-view { height: 250px; background: #333; color: white; display: flex; align-items: center; justify-content: center; position: relative; background-image: url('https://img.freepik.com/free-vector/classroom-interior-background_1308-42653.jpg?w=800'); background-size: cover; }
+        
+        /* 这里的提示变了，变得更通用 */
+        .camera-overlay { background: rgba(0,0,0,0.6); padding: 15px; border-radius: 10px; text-align: center; width: 80%; }
+        .camera-overlay h2 { margin: 0 0 5px 0; font-size: 18px; color: #FFD700; }
+        
+        .controls { padding: 20px; text-align: center; }
+        .mic-btn { width: 80px; height: 80px; border-radius: 50%; background: #4A90E2; border: none; color: white; font-size: 30px; cursor: pointer; box-shadow: 0 4px 10px rgba(74, 144, 226, 0.4); transition: transform 0.1s; }
+        .mic-btn:active { transform: scale(0.95); background: #357ABD; }
+        .mic-btn.listening { background: #e74c3c; animation: pulse 1.5s infinite; }
+        
+        .feedback-area { min-height: 60px; margin: 15px 0; font-size: 18px; font-weight: bold; text-align: center; padding: 10px; border-radius: 8px; }
+        .success { color: #27ae60; background: #e8f8f5; border: 2px solid #27ae60; }
+        .error { color: #c0392b; background: #fdedec; border: 2px solid #c0392b; }
+        
+        .inventory { background: #ecf0f1; padding: 15px; }
+        .status-bar { display: flex; justify-content: space-between; margin-bottom: 10px; font-size: 14px; color: #7f8c8d; }
+        .items-grid { display: flex; gap: 8px; flex-wrap: wrap; }
+        .item-badge { background: white; padding: 5px 10px; border-radius: 15px; border: 1px solid #bdc3c7; font-size: 14px; box-shadow: 0 2px 5px rgba(0,0,0,0.05); }
+        
+        @keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(231, 76, 60, 0.4); } 70% { box-shadow: 0 0 0 15px rgba(231, 76, 60, 0); } 100% { box-shadow: 0 0 0 0 rgba(231, 76, 60, 0); } }
+    </style>
+</head>
+<body>
+
+<div class="game-container">
+    <div class="camera-view">
+        <div class="camera-overlay">
+            <h2>🔍 Explorer Mode</h2>
+            <p>Look around the classroom.</p>
+            <p>Find <b>ANY</b> object!</p>
+            <small>Example: "There is a..." / "There are..."</small>
+        </div>
+    </div>
+
+    <div class="controls">
+        <div id="result-text" style="color: #555; margin-bottom: 10px; font-style: italic; min-height: 20px;">...</div>
+        <button id="micBtn" class="mic-btn">🎤</button>
+    </div>
+
+    <div id="feedback" class="feedback-area" style="display:none;"></div>
+
+    <div class="inventory">
+        <div class="status-bar">
+            <span>🎒 Inventory</span>
+            <span id="count">0 items</span>
+        </div>
+        <div class="items-grid" id="inventoryList">
+            </div>
+    </div>
+</div>
+
+<script>
+    const micBtn = document.getElementById('micBtn');
+    const resultText = document.getElementById('result-text');
+    const feedbackDiv = document.getElementById('feedback');
+    const inventoryList = document.getElementById('inventoryList');
+    const countLabel = document.getElementById('count');
+    let totalItems = 0;
+
+    // --- 扩展词库 (Expanded Vocabulary) ---
+    // 包含常见的教室物品：文具、家具、电子设备、建筑部件、人物
+    const commonObjects = [
+        // Furniture
+        'desk', 'chair', 'table', 'board', 'blackboard', 'whiteboard', 'shelf', 'cupboard', 'clock', 'wastebasket', 'bin',
+        // Stationery
+        'book', 'notebook', 'textbook', 'pen', 'pencil', 'eraser', 'rubber', 'ruler', 'bag', 'backpack', 'pencil case', 'paper', 'scissors',
+        // Electronics
+        'computer', 'laptop', 'screen', 'monitor', 'keyboard', 'mouse', 'tablet', 'phone', 'projector', 'light', 'fan', 'air conditioner',
+        // Room parts
+        'door', 'window', 'wall', 'floor', 'ceiling', 'light',
+        // Personal
+        'bottle', 'water bottle', 'shoe', 'jacket', 'glasses',
+        // People (Irregular)
+        'student', 'teacher', 'person', 'child', 'man', 'woman',
+        // Body (Irregular)
+        'foot', 'tooth'
+    ];
+
+    // 简单的复数生成逻辑 (用于构建识别列表)
+    const irregulars = {
+        'child': 'children', 'person': 'people', 'man': 'men', 'woman': 'women', 
+        'foot': 'feet', 'tooth': 'teeth', 'mouse': 'mice', 'shelf': 'shelves'
+    };
+
+    // 构建查找表
+    let validSingulars = [...commonObjects];
+    let validPlurals = [];
+
+    commonObjects.forEach(word => {
+        if (irregulars[word]) {
+            validPlurals.push(irregulars[word]);
+        } else if (word.endsWith('s') || word.endsWith('x') || word.endsWith('ch') || word.endsWith('sh')) {
+            validPlurals.push(word + 'es'); // e.g. watches, boxes
+        } else {
+            validPlurals.push(word + 's'); // e.g. books
+        }
+    });
+
+    // 数字映射
+    const wordToNum = { 'one': 1, 'a': 1, 'an': 1, 'two': 2, 'three': 3, 'four': 4, 'five': 5, 'six': 6, 'seven': 7, 'eight': 8, 'nine': 9, 'ten': 10, 'some': 2, 'many': 2 };
+
+    // 语音识别
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    
+    if (SpeechRecognition) {
+        const recognition = new SpeechRecognition();
+        recognition.lang = 'en-US'; 
+        recognition.continuous = false;
+
+        micBtn.onclick = () => {
+            recognition.start();
+            micBtn.classList.add('listening');
+            resultText.textContent = "Listening...";
+            feedbackDiv.style.display = 'none';
+        };
+
+        recognition.onresult = (event) => {
+            micBtn.classList.remove('listening');
+            // 移除标点，转小写
+            const transcript = event.results[0][0].transcript.toLowerCase().replace(/[.,!?]/g, '').trim();
+            resultText.textContent = `"${transcript}"`;
+            checkGrammar(transcript);
+        };
+
+        recognition.onerror = (event) => {
+            micBtn.classList.remove('listening');
+            resultText.textContent = "Error/Silence";
+        };
+    } else {
+        alert("Please use Google Chrome on your Mac.");
+    }
+
+    // --- 核心判定逻辑 ---
+    function checkGrammar(text) {
+        const words = text.split(' ');
+        
+        // 1. 必须以 There is/are 开头
+        if (!text.startsWith('there is') && !text.startsWith('there are') && !text.startsWith("there's")) {
+            showError("👾 Monster: Start with 'There is' or 'There are'!");
+            return;
+        }
+
+        // 标准化 "there's" -> "there is"
+        let isSingular = text.startsWith('there is') || text.startsWith("there's");
+        
+        // 2. 寻找名词 (在我们的扩充词库里找)
+        let foundNoun = "";
+        let nounIndex = -1;
+        let isPluralNoun = false;
+
+        for (let i = 0; i < words.length; i++) {
+            let w = words[i];
+            if (validSingulars.includes(w)) {
+                foundNoun = w;
+                nounIndex = i;
+                isPluralNoun = false;
+            } else if (validPlurals.includes(w)) {
+                foundNoun = w;
+                nounIndex = i;
+                isPluralNoun = true;
+            }
+        }
+
+        if (!foundNoun) {
+            showError("❓ Monster: I don't see that object in the classroom.");
+            return;
+        }
+
+        // 3. 寻找数量词 (就在名词前面找, 或者在句首找)
+        let numberVal = 1; // 默认为 1
+        for (let w of words) {
+            if (wordToNum[w]) {
+                numberVal = wordToNum[w];
+                break; 
+            } else if (!isNaN(parseInt(w))) {
+                numberVal = parseInt(w);
+                break;
+            }
+        }
+
+        // 4. 逻辑大乱斗 (Grammar Check)
+        
+        // 情况 A: 用了 "There is"
+        if (isSingular) {
+            if (numberVal > 1) {
+                showError(`👾 Monster: You said '${numberVal}'... 'Is' is too weak! Use 'Are'.`);
+                return;
+            }
+            if (isPluralNoun) {
+                // e.g. There is books
+                showError(`👾 Monster: One ${foundNoun}? No, check the ending!`);
+                return;
+            }
+        } 
+        // 情况 B: 用了 "There are"
+        else {
+            if (numberVal === 1) {
+                showError("👾 Monster: 'There are' needs more than one!");
+                return;
+            }
+            if (!isPluralNoun) {
+                // e.g. There are two book
+                // 检查是不是不规则名词
+                if (irregulars[foundNoun]) {
+                    showError(`👾 Monster: Not '${foundNoun}s'... it changes to '${irregulars[foundNoun]}'!`);
+                } else {
+                    showError(`🐍 Snake: Hiss! You forgot the 's' in ${foundNoun}s!`);
+                }
+                return;
+            }
+        }
+
+        // 5. 成功!
+        showSuccess(foundNoun, isPluralNoun);
+    }
+
+    function showError(msg) {
+        feedbackDiv.textContent = msg;
+        feedbackDiv.className = "feedback-area error";
+        feedbackDiv.style.display = 'block';
+    }
+
+    function showSuccess(item, isPlural) {
+        // 转换回单数形式用于显示 (可选)
+        let displayItem = item;
+        
+        feedbackDiv.textContent = `✨ Great! Found: ${item}`;
+        feedbackDiv.className = "feedback-area success";
+        feedbackDiv.style.display = 'block';
+        
+        // 背包动画
+        const badge = document.createElement('div');
+        badge.className = 'item-badge';
+        badge.textContent = (isPlural ? '📚 ' : '📦 ') + item;
+        inventoryList.appendChild(badge);
+        
+        totalItems++;
+        countLabel.textContent = totalItems + " items";
+    }
+</script>
+
+</body>
+</html>
